@@ -1324,6 +1324,10 @@ export default function App() {
   const [hasStartedChat, setHasStartedChat]   = useState(false);
   const [agentState, setAgentState]           = useState({});
   const [activeCard, setActiveCard]           = useState(null);
+  // True when the current turn was rejected by the security/validator layer —
+  // suppresses the plan view (map, itinerary, cards) so a blocked prompt never
+  // shows a map "finding locations" for a request we refused.
+  const [planBlocked, setPlanBlocked]         = useState(false);
   const [editingSession, setEditingSession]   = useState(null);
   const [editValue, setEditValue]             = useState('');
   const [sessionNames, setSessionNames]       = useState(() => { try { const saved = localStorage.getItem('sessionNames'); return saved ? JSON.parse(saved) : {}; } catch { return {}; } });
@@ -1463,6 +1467,12 @@ export default function App() {
         setHasStartedChat(false);
       }
 
+      // Security/validator verdict for the current turn. Anything other than
+      // "approved" (e.g. prompt_injection, blocked_scope) means the request was
+      // rejected — suppress the plan/map UI for it.
+      const vstatus = String(vals.validation_status || '').toLowerCase();
+      setPlanBlocked(vstatus !== '' && vstatus !== 'approved');
+
       setKpi({ cacheStatus: vals.cache_status || 'Cache Miss', cacheTtl: vals.cache_ttl || 'Live Feed' });
       const cd = vals.critique_result || null;
       setCriticData(cd?.score != null ? cd : null);
@@ -1515,7 +1525,7 @@ export default function App() {
     });
     setActiveSession(newId);
     setMessages([]);
-    setFeedback(''); setPrompt(''); setHasStartedChat(false); setShowUpdateInput(false); setCacheHitlResolved(false); setCacheHitPrompted(false); setGraphPaused(false);
+    setFeedback(''); setPrompt(''); setHasStartedChat(false); setShowUpdateInput(false); setCacheHitlResolved(false); setCacheHitPrompted(false); setGraphPaused(false); setPlanBlocked(false);
     setAgentState({}); setActiveCard(null); setMapExpanded(false); setCircuitBreakerTripped(false);
     setSecurityEvents([]); setUsedWebSource(false); setEnrichmentStatus('');
     setPanel('overview'); setActiveDay(1); setHoverStop(null); setSelectedStop(null); setSelectedFlightIdx(0); setSelectedHotelIdx(0);
@@ -1596,6 +1606,7 @@ export default function App() {
     // slipped past upstream guards (e.g. programmatically constructed strings).
     const blocked = guardMessage(userContent);
     if (blocked) {
+      setPlanBlocked(true);   // hide any (stale) plan/map for a rejected prompt
       setMessages(prev => [
         ...prev,
         { role: 'user', content: userContent },
@@ -1603,6 +1614,7 @@ export default function App() {
       ]);
       return;
     }
+    setPlanBlocked(false);    // clean prompt — allow the plan/map view again
     setPrompt('');
     setMessages(prev => [...prev, { role: 'user', content: userContent }]);
     setHasStartedChat(true);
@@ -1702,6 +1714,7 @@ export default function App() {
     // Frontend security guard — mirrors validator.py; backend will re-validate.
     const blocked = guardMessage(text);
     if (blocked) {
+      setPlanBlocked(true);   // hide any (stale) plan/map for a rejected prompt
       setMessages(prev => [
         ...prev,
         { role: 'user', content: text },
@@ -1970,7 +1983,7 @@ export default function App() {
     sidebarBg: 'rgba(247, 243, 237, 0.90)',
   };
   const scoreColor = s => s >= 8 ? t.green : s >= 6 ? t.amber : t.red;
-  const hasPlan = hasUsableFinalPlan(agentState?.final_plan);
+  const hasPlan = !planBlocked && hasUsableFinalPlan(agentState?.final_plan);
   const travelerCount = getTravelerCount(agentState, messages);
   const activeFlightIndex = typeof activeCard === 'string' && activeCard.startsWith('flight_')
     ? Number(activeCard.split('_')[1])
@@ -2550,7 +2563,7 @@ export default function App() {
                         );
                       })()}
 
-                      {itinerary.length > 0 && (
+                      {!planBlocked && itinerary.length > 0 && (
                         <DayItinerary
                           itinerary={itinerary}
                           t={t}
@@ -2572,7 +2585,7 @@ export default function App() {
                 {(() => {
                   const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
                   const dest = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || '';
-                  if (hasPlan || hitlPending || (!coords && !dest) || (!hasStartedChat && messages.length === 0)) return null;
+                  if (planBlocked || hasPlan || hitlPending || (!coords && !dest) || (!hasStartedChat && messages.length === 0)) return null;
                   const hotels = agentState?.final_plan?.hotels || [];
                   const acts = agentState?.final_plan?.activities || [];
                   const googleUrl = coords
