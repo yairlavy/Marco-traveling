@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Deque, Dict, List, Optional
 
 from fastapi import Depends, HTTPException, Request, Response
-from itsdangerous import BadSignature, URLSafeSerializer
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from src.config.settings import settings
 from src.utils.logger import get_logger
@@ -54,13 +54,20 @@ _COOKIE_NAME = "marco_auth"
 _DB_PATH = Path(__file__).parent.parent.parent / "data" / "checkpoints.db"
 
 
-def _signer() -> URLSafeSerializer:
+def _signer() -> URLSafeTimedSerializer:
     """Cookie signer. Reads the secret from settings (never os.getenv)."""
-    return URLSafeSerializer(settings.session_cookie_secret, salt="marco-session")
+    return URLSafeTimedSerializer(settings.session_cookie_secret, salt="marco-session")
+
+
+def _load_cookie(raw: str) -> dict:
+    """Verify signature AND age. The browser's max_age is only a hint: without this
+    check a copied cookie (and its `adm` flag) would stay valid forever."""
+    return _signer().loads(raw, max_age=settings.cookie_max_age_seconds)
 
 
 def _conn() -> sqlite3.Connection:
     """Open the checkpoints DB and ensure the session_owners table exists."""
+    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)  # data/ is git-ignored
     conn = sqlite3.connect(str(_DB_PATH))
     conn.execute(
         "CREATE TABLE IF NOT EXISTS session_owners ("
@@ -143,7 +150,7 @@ def current_user(request: Request) -> str:
     if not raw:
         raise HTTPException(status_code=401, detail="Authentication required")
     try:
-        data = _signer().loads(raw)
+        data = _load_cookie(raw)
         sub = data["sub"]
         if not isinstance(sub, str) or not sub:
             raise ValueError("empty sub")
@@ -213,7 +220,7 @@ def require_admin(request: Request) -> str:
     if not raw:
         raise HTTPException(status_code=401, detail="Authentication required")
     try:
-        data = _signer().loads(raw)
+        data = _load_cookie(raw)
     except BadSignature:
         raise HTTPException(status_code=401, detail="Invalid session")
     if not data.get("adm"):
@@ -285,14 +292,20 @@ def _evict_oldest_over_cap(conn: sqlite3.Connection, user_sub: str) -> None:
     conn.execute(
         f"DELETE FROM session_owners WHERE session_id IN ({placeholders})", victims
     )
-    # Best-effort checkpoint GC (tables exist only after the graph has run once).
-    for tbl in ("checkpoints", "writes"):
+    # LangGraph state lives in settings.checkpoints_db_path, not in this DB. If it
+    # survived, the evicted id would be unowned and the next caller could claim it.
+    try:
+        lg_conn = sqlite3.connect(str(settings.checkpoints_db_path))
         try:
-            conn.execute(
-                f"DELETE FROM {tbl} WHERE thread_id IN ({placeholders})", victims
-            )
-        except sqlite3.OperationalError:
-            pass  # table not created yet — nothing to GC
+            for tbl in ("checkpoints", "writes"):
+                lg_conn.execute(
+                    f"DELETE FROM {tbl} WHERE thread_id IN ({placeholders})", victims
+                )
+            lg_conn.commit()
+        finally:
+            lg_conn.close()
+    except sqlite3.OperationalError as exc:
+        logger.warning("api_auth.checkpoint_gc_failed error=%s", exc)
     logger.info("api_auth.session_cap_evicted owner=%s count=%d", user_sub[:12], len(victims))
 
 
