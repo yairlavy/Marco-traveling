@@ -308,7 +308,7 @@ class TestIDOR:
     def test_attacker_cannot_edit_sub_in_payload(self):
         # An attacker who knows the structure still can't sign a cookie for victim's sub.
         import itsdangerous
-        forged = itsdangerous.URLSafeSerializer("attacker-guessed-key", salt="marco-session").dumps(
+        forged = itsdangerous.URLSafeTimedSerializer("attacker-guessed-key", salt="marco-session").dumps(
             {"sub": "guest_victim"}
         )
         from fastapi import HTTPException

@@ -21,6 +21,7 @@ from langgraph.types import Command
 from fastapi import Depends, Response
 
 from src.config.settings import settings
+from src.utils.logger import get_logger
 from src.services.output_sanitizer import sanitize_for_web
 from src.api.validation import (
     ChatRequest, ResumeRequest, RenameRequest, AuthRequest,
@@ -41,6 +42,8 @@ except Exception as _graph_err:
     _logging.getLogger("startup").error("Graph failed to load: %s", _graph_err)
     travel_graph = None
 
+logger = get_logger("api")
+
 app = FastAPI(title="Marco Travel Agent API")
 
 # ── Rate limiting (Vector 4 — Denial of Wallet / bot abuse) ──────────────────
@@ -48,7 +51,17 @@ app = FastAPI(title="Marco Travel Agent API")
 # authenticated user. No global default limit, so cheap polling endpoints
 # (/session/state, /logs/stream, /sessions) are unaffected — only the budget-
 # spending chat routes carry an explicit per-route limit (decorators below).
-limiter = Limiter(key_func=get_remote_address, default_limits=[])
+def _client_ip(request: Request) -> str:
+    """Behind Railway every request comes from its edge, so the socket address would
+    put all visitors in one bucket. The edge overwrites X-Real-IP, so it is safe there
+    and only there: https://docs.railway.com/networking/public-networking/specs-and-limits
+    """
+    if settings.railway_environment_name:
+        return request.headers.get("x-real-ip") or get_remote_address(request)
+    return get_remote_address(request)
+
+
+limiter = Limiter(key_func=_client_ip, default_limits=[])
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -243,7 +256,7 @@ def auth_session(request: Request, body: AuthRequest, response: Response):
     """
     _verify_captcha(
         request.query_params.get("captcha"),
-        request.client.host if request.client else None,
+        _client_ip(request),
     )
     sub = issue_session_cookie(response, credential=body.credential, guest=body.guest)
     return {
@@ -310,14 +323,17 @@ def _last_ai_content(state) -> str:
 def _get_planning_query(state) -> str:
     if not state:
         return ""
-    vals = state.values if hasattr(state, "values") else state
+    vals = state if isinstance(state, dict) else state.values
     return str(vals.get("planning_query") or "")
 
 
 def _get_cache_matched_query(state) -> str:
     if not state:
         return ""
-    vals = state.values if hasattr(state, "values") else state
+    vals = state if isinstance(state, dict) else state.values
+    # On a miss this is the nearest question in the shared cache: someone else's text.
+    if str(vals.get("cache_status", "")).lower() != "hit":
+        return ""
     return str(vals.get("cache_matched_query") or "")
 
 # ── POST /chat ────────────────────────────────────────────────────────────────
@@ -391,7 +407,7 @@ def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQue
     # session (claim-on-first-use) BEFORE any work — blocks IDOR on the SSE path.
     # Vector 4: verify the captcha + apply the rate limit at connection
     # establishment, BEFORE any graph/LLM/Serper work begins.
-    _verify_captcha(captcha, request.client.host if request.client else None)
+    _verify_captcha(captcha, _client_ip(request))
     config = {"configurable": {"thread_id": session_id}}
     input_state = {
         "messages": [("user", message)],
@@ -591,6 +607,7 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
         # Context enrichment status — string summary of enrichment phase.
         "context_enrichment_status",
     )
+    raw_values["cache_matched_query"] = _get_cache_matched_query(raw_values)
     safe_values = {
         k: jsonable_encoder(raw_values[k])
         for k in _PUBLIC_STATE_FIELDS
@@ -803,7 +820,7 @@ class _ValidateRequest(_BaseModel):
 
 @app.post("/api/validate")
 @limiter.limit("60/minute")
-async def api_validate(request: Request, body: _ValidateRequest, _user: str = Depends(current_user)):
+def api_validate(request: Request, body: _ValidateRequest, _user: str = Depends(current_user)):
     from src.agents.validator import validate_message
     text = (body.text or "").strip()
     if not text:
@@ -846,7 +863,7 @@ Rules:
 
 @app.post("/api/extract-trip")
 @limiter.limit("30/minute")
-async def api_extract_trip(request: Request, body: _ExtractRequest, _user: str = Depends(current_user)):
+def api_extract_trip(request: Request, body: _ExtractRequest, _user: str = Depends(current_user)):
     text = (body.text or "").strip()
     if not text:
         return {}
