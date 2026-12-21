@@ -138,6 +138,8 @@ class Settings(BaseSettings):
     # no-op (local/dev) — set it (with VITE_TURNSTILE_SITE_KEY on the frontend)
     # to enforce CAPTCHA on the chat routes.
     turnstile_secret: Optional[str] = None
+    # Set by Railway itself. When present, X-Real-IP from its edge is the client IP.
+    railway_environment_name: Optional[str] = None
 
     # ── Session cookie auth (Stage 2 — Vector 3 IDOR) ────────────────────────
     # Secret used to SIGN the HTTP-only session cookie (itsdangerous). MUST be
