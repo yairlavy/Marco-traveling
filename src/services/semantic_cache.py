@@ -142,7 +142,7 @@ def _sweep_expired_entries() -> int:
             deleted = conn.execute(
                 """
                 DELETE FROM semantic_cache
-                WHERE (valid_until IS NOT NULL AND valid_until < date('now'))
+                WHERE (valid_until IS NOT NULL AND valid_until < date('now', 'localtime'))
                    OR created_at < datetime('now', '-' || ttl_days || ' days')
                 """
             ).rowcount
@@ -398,7 +398,7 @@ def _load_embedding_index(
     conditions = [
         "route = ?",
         "created_at >= datetime('now', '-' || ttl_days || ' days')",
-        "(valid_until IS NULL OR valid_until >= date('now'))",
+        "(valid_until IS NULL OR valid_until >= date('now', 'localtime'))",
     ]
     params: List[Any] = [route]
 
@@ -551,7 +551,7 @@ def find_exact_cached_answer(
                         THEN 1 ELSE 0 END AS is_valid
             FROM semantic_cache
             WHERE route = ? AND normalized_query = ?
-              AND (valid_until IS NULL OR valid_until >= date('now'))
+              AND (valid_until IS NULL OR valid_until >= date('now', 'localtime'))
             ORDER BY id DESC
             LIMIT 1
             """,

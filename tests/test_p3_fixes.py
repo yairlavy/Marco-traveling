@@ -263,7 +263,7 @@ class TestPlannerTimeoutGuard:
 
         def _slow_planner(state):
             import time
-            time.sleep(999)
+            time.sleep(1)  # longer than the timeout; the process waits for this thread on exit
 
         state = {"messages": [HumanMessage(content="Plan a trip")]}
 
