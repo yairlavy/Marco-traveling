@@ -710,9 +710,11 @@ function normalizePlan(agentState = {}) {
 }
 
 // ── Critic Quality Badge + Full Details Panel ────────────────────────────────
+const scoreTone = (score, t) => score >= 8 ? t.green : score >= 6 ? t.amber : t.red;
+
 function CriticBadge({ data, dark, t }) {
   const [open, setOpen] = useState(false);
-  const col = scoreColor(data.score);
+  const col = scoreTone(data.score, t);
   const issues = Array.isArray(data.issues) ? data.issues : [];
   const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
   const conflicts = Array.isArray(data.time_conflicts) ? data.time_conflicts : [];
@@ -1112,12 +1114,6 @@ function guardMessage(text) {
   if (containsUrl(s)) return "I can only accept plain text — please remove any links from your message and try again.";
   if (isMixedIntent(s)) return "I can only help with trip planning. Please send a single travel-related request without additional unrelated instructions.";
   return null;
-}
-
-// Returns a violation kind string for the onboarding guard, or null if clean.
-function classifyOnboardingViolation(text) {
-  if (!guardMessage(text)) return null;
-  return 'injection';
 }
 
 // Detects when the user already typed a full trip request (vs. just a city name),
@@ -2589,7 +2585,7 @@ export default function App() {
     goldSoft:  'rgba(169,113,47,0.12)',
     sidebarBg: 'rgba(247, 243, 237, 0.90)',
   };
-  const scoreColor = s => s >= 8 ? t.green : s >= 6 ? t.amber : t.red;
+  const scoreColor = s => scoreTone(s, t);
   const hasPlan = !planBlocked && hasUsableFinalPlan(agentState?.final_plan);
   const travelerCount = getTravelerCount(agentState, messages);
   const activeFlightIndex = typeof activeCard === 'string' && activeCard.startsWith('flight_')
@@ -3937,11 +3933,6 @@ export default function App() {
                       const liveDelta = budget.budget > 0 ? budget.budget - displayTotal : 0;
                       const isUnder = budget.budget > 0 && liveDelta > 0;
                       const isOver  = budget.budget > 0 && liveDelta < 0;
-                      // Per-hotel affordability: hotel is unaffordable if selected-flight+hotel > total budget
-                      const isHotelUnaffordable = (h) => {
-                        if (!budget.budget || !h.pricePerNight || !budget.nights) return false;
-                        return selectedFlightCost + h.pricePerNight * budget.nights > budget.budget;
-                      };
                       return (
                         <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                           {/* Live total header */}
